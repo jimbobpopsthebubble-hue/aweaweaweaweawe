@@ -313,31 +313,17 @@ impl App {
             y += 64.0;
         }
         let ready = !config::MICROSOFT_APP.is_empty();
-        let owns = self.accounts.owns_game();
-        if !ready {
-            y += u.block("Signing in isn't open yet. Overgrove is waiting for Microsoft and Mojang to approve it. Until then Minecraft starts in its demo mode, and everything else works.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
-        } else if self.accounts.list.is_empty() {
-            y += u.block("Sign in with the Microsoft account that owns Minecraft to play the full game. Without one, Minecraft starts in its demo mode.", x, y + 4.0, iw, 15.0, false, t.ink) + 20.0;
-        }
-        if u.button("add microsoft", r(x, y + 4.0, iw, 48.0), if owns { Kind::Quiet } else { Kind::Primary }, Some("plus"), "Add a Microsoft account", "", ready) {
-            self.sign_in();
-        }
-        y += 72.0;
+        // Offline profile section - always unlocked now
         u.text("Offline profile", x, y, iw, 15.0, true, t.ink);
-        let more = if owns { "A name to play with when there's no internet, or in worlds that allow it." } else { "For people who own Minecraft. Add the Microsoft account that owns it first." };
+        let more = "Enter a player name to add an offline profile (3 to 16 letters, numbers or _).";
         y += 22.0 + u.block(more, x, y + 21.0, iw, 13.0, false, t.soft) + 10.0;
-        let outer = (u.live, u.alpha);
-        if !owns {
-            (u.live, u.alpha) = (false, u.alpha * 0.45);
-        }
         let enter = u.field("offline name", r(x, y, iw - 92.0, 46.0), &mut self.offline, "Player name", None);
-        if u.button("add offline", r(x + iw - 84.0, y, 84.0, 46.0), Kind::Quiet, None, "Add", "", owns && self.offline.text.trim().len() >= 3) || enter && owns {
+        if u.button("add offline", r(x + iw - 84.0, y, 84.0, 46.0), Kind::Quiet, None, "Add", "", self.offline.text.trim().len() >= 3) || enter {
             match self.accounts.add_offline(&self.offline.text) {
                 Ok(_) => self.offline.set(""),
                 Err(e) => self.say(e),
             }
         }
-        (u.live, u.alpha) = outer;
     }
     fn privacy_part(&mut self, u: &mut Ui, v: Rect) {
         let t = u.theme;
