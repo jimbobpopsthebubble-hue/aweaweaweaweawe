@@ -22,17 +22,19 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$($env:TAG.Substring(1))`"")) { throw "Set the version in Cargo.toml to match $env:TAG first." }
-      
+
       - run: cargo build --release --locked
         env:
           OVERGROVE_MICROSOFT_APP: ${{ secrets.OVERGROVE_MICROSOFT_APP }}
-      - run: Copy-Item target/x86_64-pc-windows-msvc/release/overgrove.exe Overgrove.exe
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload Overgrove.exe
+        uses: actions/upload-artifact@v4
         with:
           name: Overgrove
           path: |
-            Overgrove.exe
-            NEWS.md
+            target/release/overgrove.exe
+            target/x86_64-pc-windows-msvc/release/overgrove.exe
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -44,7 +46,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Overgrove
-      - run: gh release create $env:TAG Overgrove.exe --repo $env:REPO --title "Overgrove $env:TAG" --notes-file NEWS.md
+      - run: gh release create $env:TAG Overgrove.exe --repo $env:REPO --title "Overgrove $env:TAG" --notes "Overgrove $env:TAG"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
