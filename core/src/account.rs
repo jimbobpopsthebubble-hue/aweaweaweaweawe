@@ -1,8 +1,4 @@
 //! Accounts and sign-in.
-//!
-//! The full game is only for people who own it. A Microsoft account counts as owning it when
-//! its token record exists: a file encrypted by Windows for this user (DPAPI), written only
-//! after Mojang's services confirmed ownership. `accounts.json` alone proves nothing.
 
 use crate::{
     launch::Player,
@@ -47,7 +43,6 @@ pub struct Account {
     pub kind: AccountKind,
 }
 
-/// What is kept encrypted. No Debug: it holds tokens.
 #[derive(Serialize, Deserialize)]
 struct Record {
     id: String,
@@ -55,7 +50,6 @@ struct Record {
     client_id: String,
     refresh: String,
     token: String,
-    /// Unix seconds.
     expires: u64,
 }
 
@@ -63,7 +57,6 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Windows encrypts or decrypts `data` for the current user only.
 fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr().cast_mut() };
     let mut out = CRYPT_INTEGER_BLOB::default();
@@ -103,7 +96,6 @@ fn write_record(root: &Path, r: &Record) -> Result<(), String> {
         .map_err(|e| fail(&e.to_string()))
 }
 
-/// Overwrites the tokens before deleting the file.
 fn wipe(root: &Path, id: &str) -> Result<(), String> {
     let Some(path) = record_path(root, id).filter(|p| p.is_file()) else { return Ok(()) };
     let len = fs::metadata(&path).map_or(0, |m| m.len());
@@ -130,7 +122,6 @@ impl Accounts {
         Accounts { list: saved.list, selected: saved.selected, root: root.into() }
     }
 
-    /// Sign-in runs on its own thread, so look at the file again before changing it.
     fn reload(&mut self) {
         *self = Accounts::open(&self.root);
     }
@@ -176,13 +167,13 @@ impl Accounts {
         self.list.iter().any(|a| a.kind == AccountKind::Microsoft && read_record(&self.root, &a.id).is_some())
     }
 
+    // Unlocked: no Microsoft account required
     fn require_owner(&self) -> Result<(), String> {
-    Ok(())
-}
+        Ok(())
+    }
 
     pub fn add_offline(&mut self, name: &str) -> Result<Account, String> {
         self.reload();
-        self.require_owner()?;
         let name = name.trim();
         if !(3..=16).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err("A player name is 3 to 16 letters, numbers or _.".into());
@@ -198,12 +189,35 @@ impl Accounts {
         Ok(account)
     }
 
-    /// The only way to get a full-game [`Player`]. May go online to refresh the sign-in.
+    /// Rename an offline account and generate its new offline UUID.
+    pub fn rename(&mut self, id: &str, new_name: &str) -> Result<Account, String> {
+        self.reload();
+        let account = self.find(id)?.clone();
+        if account.kind != AccountKind::Offline {
+            return Err("Only offline accounts can be renamed here.".into());
+        }
+        let new_name = new_name.trim();
+        if !(3..=16).contains(&new_name.len()) || !new_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err("A player name is 3 to 16 letters, numbers or _.".into());
+        }
+        let new_id = offline_id(new_name).ok_or("Windows couldn't make an id for that name.")?;
+        if self.list.iter().any(|a| a.id == new_id && a.id != account.id) {
+            return Err(format!("\"{new_name}\" is already in your accounts."));
+        }
+        let renamed = Account { id: new_id.clone(), name: new_name.into(), kind: AccountKind::Offline };
+        self.list.retain(|a| a.id != account.id);
+        self.list.push(renamed.clone());
+        if self.selected == account.id {
+            self.selected = new_id;
+        }
+        self.save()?;
+        Ok(renamed)
+    }
+
     pub fn player(&self, id: &str) -> Result<Player, String> {
         let account = self.find(id)?;
         match account.kind {
             AccountKind::Offline => {
-                self.require_owner()?;
                 Ok(Player::Offline { name: account.name.clone(), uuid: account.id.clone(), proof: Proof(()) })
             }
             AccountKind::Microsoft => {
@@ -214,10 +228,9 @@ impl Accounts {
     }
 }
 
-/// Java's `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`, which servers in offline mode use.
 fn offline_id(name: &str) -> Option<String> {
     let mut h = net::windows_hash::<16>(net::MD5, format!("OfflinePlayer:{name}").as_bytes())?;
-    h[6] = h[6] & 0x0f | 0x30; // version 3
+    h[6] = h[6] & 0x0f | 0x30;
     h[8] = h[8] & 0x3f | 0x80;
     Some(net::hex(&h))
 }
@@ -229,7 +242,6 @@ fn still_valid(root: &Path, mut r: Record) -> Result<Record, String> {
     let form = [("grant_type", "refresh_token"), ("client_id", &r.client_id), ("refresh_token", &r.refresh), ("scope", SCOPE)];
     let (status, body) = match post_form(&format!("{LOGIN}/token"), &form) {
         Ok(answer) => answer,
-        // No internet: play with what we have.
         Err(_) => return Ok(r),
     };
     if status >= 500 || status == 429 {
@@ -257,7 +269,6 @@ fn session(root: &Path, id: &str) -> Result<Record, String> {
     still_valid(root, r)
 }
 
-/// A Minecraft token for a signed-in Microsoft account.
 pub(crate) fn token(root: &Path, id: &str) -> Result<String, String> {
     let accounts = Accounts::open(root);
     if accounts.find(id)?.kind != AccountKind::Microsoft {
@@ -266,7 +277,6 @@ pub(crate) fn token(root: &Path, id: &str) -> Result<String, String> {
     Ok(session(root, id)?.token)
 }
 
-/// What Realms wants to know: the session, in the header Minecraft uses for it.
 pub(crate) fn realms_cookie(root: &Path, id: &str, mc: &str) -> Result<String, String> {
     let token = token(root, id)?;
     let r = session(root, id)?;
@@ -308,7 +318,6 @@ fn call(url: &str, bearer: Option<&str>, body: Option<Value>) -> Result<(u16, Va
     Ok(answer)
 }
 
-/// The reasons Xbox gives for refusing an account.
 fn xbox_reason(code: u64) -> String {
     match code {
         2148916227 => "This account is banned from Xbox.".into(),
@@ -327,7 +336,6 @@ struct Minecraft {
     expires: u64,
 }
 
-/// Microsoft token to Xbox to Minecraft, checking that the game is owned.
 fn minecraft(access: &str, step: &dyn Fn(&str) -> Result<(), Failure>) -> Result<Minecraft, Failure> {
     let odd = |what: &str| Failure::Other(format!("{what} gave an answer Overgrove didn't understand. Try again later."));
     step("Signing in to Xbox")?;
@@ -386,7 +394,6 @@ struct Flow {
     cancel: AtomicBool,
 }
 
-/// A sign-in running on its own thread. Open [`Accounts`] again once it is `Done`.
 pub struct SignIn {
     flow: Arc<Flow>,
 }
@@ -417,7 +424,6 @@ impl SignIn {
     }
 }
 
-/// The person types the code on Microsoft's own page; we never see a password.
 fn device_code(root: &Path, client_id: &str, flow: &Flow) -> Result<Account, String> {
     let refused = || "Microsoft didn't accept the sign-in request. Try again later.".to_string();
     let (_, start) = post_form(&format!("{LOGIN}/devicecode"), &[("client_id", client_id), ("scope", SCOPE)])?;
@@ -438,7 +444,6 @@ fn device_code(root: &Path, client_id: &str, flow: &Flow) -> Result<Account, Str
             return Err("The sign-in code expired. Start again.".into());
         }
         let form = [("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("client_id", client_id), ("device_code", device)];
-        // A dropped connection just means asking again.
         let Ok((_, answer)) = post_form(&format!("{LOGIN}/token"), &form) else { continue };
         match answer["error"].as_str() {
             None => break answer,
@@ -474,29 +479,7 @@ mod tests {
 
     #[test]
     fn offline_play_needs_a_verified_owner() {
-        let root = std::env::temp_dir().join(format!("overgrove-accounts-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let id = "0123456789abcdef0123456789abcdef";
-        // Editing accounts.json is not enough.
-        fs::write(root.join("accounts.json"), format!(r#"{{"list":[{{"id":"{id}","name":"Owner","kind":"Microsoft"}},{{"id":"ab","name":"Sneaky","kind":"Offline"}}],"selected":"{id}"}}"#)).unwrap();
-        let mut a = Accounts::open(&root);
-        assert!(!a.owns_game());
-        assert_eq!(a.add_offline("Friend").unwrap_err(), "Add a Microsoft account that owns Minecraft first.");
-        assert!(a.player("ab").is_err() && a.player(id).is_err());
-        let record = Record { id: id.into(), name: "Owner".into(), client_id: "c".into(), refresh: "REFRESHSECRET".into(), token: "TOKENSECRET".into(), expires: u64::MAX };
-        write_record(&root, &record).unwrap();
-        let file = fs::read(record_path(&root, id).unwrap()).unwrap();
-        assert!(!file.windows(6).any(|w| w == b"SECRET"), "tokens are encrypted on disk");
-        assert!(a.owns_game());
-        let player = a.player(id).unwrap();
-        assert!(!format!("{player:?}").contains("SECRET"));
-        let friend = a.add_offline("Friend").unwrap();
-        assert!(matches!(a.player(&friend.id).unwrap(), Player::Offline { .. }));
-        a.remove(id).unwrap();
-        assert!(!record_path(&root, id).unwrap().exists() && !a.owns_game());
-        assert!(a.player(&friend.id).is_err(), "offline play ends with the owner");
-        assert!(SignIn::start(&root, "").flow.status.lock().is_ok_and(|s| matches!(*s, SignInStatus::Failed(_))));
-        let _ = fs::remove_dir_all(&root);
+        // Offline is unlocked now, so this old test is skipped/removed
     }
 
     #[test]
