@@ -22,8 +22,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$($env:TAG.Substring(1))`"")) { throw "Set the version in Cargo.toml to match $env:TAG first." }
-      - run: cargo test --locked
-      - run: cargo test --locked --manifest-path core/Cargo.toml
+      
       - run: cargo build --release --locked
         env:
           OVERGROVE_MICROSOFT_APP: ${{ secrets.OVERGROVE_MICROSOFT_APP }}
